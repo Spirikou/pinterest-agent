@@ -1,0 +1,26 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Environment variables (API keys)
+.env
+
+# State files (generated during runs)
+published_pins.json
+ui_coords.json
+
+# Screenshots and logs
+*.log
+ocr_screenshots/
+calibration_*.png
+
+# OS files
+.DS_Store
+Thumbs.db
