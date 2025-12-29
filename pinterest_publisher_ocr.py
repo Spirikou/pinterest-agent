@@ -11,7 +11,7 @@ from typing import Optional
 
 from playwright.sync_api import sync_playwright, BrowserContext, Page
 
-from config import SUPPORTED_EXTENSIONS, DELAY_BETWEEN_PINS
+from config import SUPPORTED_EXTENSIONS, DELAY_BETWEEN_PINS, BROWSER_TYPE, DEBUG_PORT, DESCRIPTION_PROCESSING_DELAY, MAX_DESCRIPTION_LENGTH
 from models import BookConfig, ImageInfo
 from content_generator import generate_pin_content
 from state_manager import StateManager
@@ -76,24 +76,29 @@ class PinterestPublisher:
             self._close_browser()
     
     def _launch_browser(self) -> None:
-        """Launch or connect to Chrome browser."""
+        """Launch or connect to Chromium-based browser (Chrome, Brave, Edge, etc.)."""
         self.playwright = sync_playwright().start()
         
         if self.connect_existing:
-            logger.info("Connecting to existing Chrome on port 9222...")
+            browser_name = BROWSER_TYPE.capitalize()
+            logger.info(f"Connecting to existing {browser_name} on port {DEBUG_PORT}...")
             try:
-                self.cdp_browser = self.playwright.chromium.connect_over_cdp("http://127.0.0.1:9222")
+                # Try localhost first (works for both IPv4 and IPv6), fallback to 127.0.0.1
+                try:
+                    self.cdp_browser = self.playwright.chromium.connect_over_cdp(f"http://localhost:{DEBUG_PORT}")
+                except:
+                    self.cdp_browser = self.playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{DEBUG_PORT}")
                 contexts = self.cdp_browser.contexts
                 if contexts:
                     self.browser = contexts[0]
                 self.page = self.browser.new_page()
-                logger.info("Connected to existing Chrome!")
+                logger.info(f"Connected to existing {browser_name}!")
                 return
             except Exception as e:
                 logger.error(f"Failed to connect: {e}")
                 raise
         
-        raise Exception("Please use --connect mode with an existing Chrome window")
+        raise Exception("Please use --connect mode with an existing browser window")
     
     def _close_browser(self) -> None:
         """Close browser."""
@@ -124,9 +129,15 @@ class PinterestPublisher:
         return images
     
     def publish_all(self) -> dict:
-        """Publish all unpublished images."""
+        """
+        Publish all unpublished images.
+        
+        Returns:
+            dict with keys: total, successful, failed, errors
+        """
         all_images = self.get_images()
-        logger.info(f"Found {len(all_images)} images")
+        total = len(all_images)
+        logger.info(f"Found {total} images")
         
         unpublished = [
             img for img in all_images 
@@ -136,20 +147,28 @@ class PinterestPublisher:
         
         if not unpublished:
             logger.info("No new images to publish!")
-            return self.state_manager.get_summary()
+            return {
+                "total": total,
+                "successful": 0,
+                "failed": 0,
+                "errors": []
+            }
         
         if self.dry_run:
             for img in unpublished:
                 content = generate_pin_content(img.keywords, self.config)
                 logger.info(f"[DRY RUN] {img.filename}: {content.title}")
-            return {"total": len(unpublished), "successful": len(unpublished), "failed": 0}
+            return {
+                "total": total,
+                "successful": len(unpublished),
+                "failed": 0,
+                "errors": []
+            }
         
-        results = {"successful": 0, "failed": 0}
+        results = {"successful": 0, "failed": 0, "errors": []}
         
         for i, image_info in enumerate(unpublished):
-            logger.info(f"\n{'='*60}")
             logger.info(f"PIN {i+1}/{len(unpublished)}: {image_info.filename}")
-            logger.info(f"{'='*60}")
             
             try:
                 success = self._publish_single_pin(image_info)
@@ -158,17 +177,18 @@ class PinterestPublisher:
                 else:
                     results["failed"] += 1
             except Exception as e:
-                logger.error(f"Error: {e}")
-                import traceback
-                traceback.print_exc()
+                error_msg = f"{image_info.filename}: {str(e)}"
+                logger.error(f"Error: {error_msg}")
                 self.state_manager.record_failure(image_info.filename, str(e))
                 results["failed"] += 1
+                results["errors"].append(error_msg)
             
             if i < len(unpublished) - 1:
                 logger.info(f"Waiting {DELAY_BETWEEN_PINS} seconds...")
                 self.page.wait_for_timeout(DELAY_BETWEEN_PINS * 1000)
         
-        return self.state_manager.get_summary()
+        results["total"] = total
+        return results
     
     def _publish_single_pin(self, image_info: ImageInfo) -> bool:
         """Publish a single pin using robust element finding."""
@@ -195,7 +215,13 @@ class PinterestPublisher:
         
         # Step 4: Fill description
         logger.info("Step 4: Fill description")
-        self._fill_description(self.config.description[:500])
+        # Limit to 600 characters to avoid bugs
+        description = self.config.description[:600] if len(self.config.description) > 600 else self.config.description
+        self._fill_description(description)
+        
+        # Wait for Pinterest to process the description before proceeding
+        logger.info(f"Waiting {DESCRIPTION_PROCESSING_DELAY}ms for description to be processed...")
+        self.page.wait_for_timeout(DESCRIPTION_PROCESSING_DELAY)
         
         # Step 5: Select board (if not already selected)
         logger.info("Step 5: Check/Select board")
@@ -218,39 +244,44 @@ class PinterestPublisher:
     def _fill_title(self, title: str) -> None:
         """Fill the title field using multiple strategies."""
         
-        # Strategy 1: Find by visible placeholder text and click
+        # Strategy 1: Find any textarea or input (MOST RELIABLE - moved to first based on terminal logs)
         try:
-            title_area = self.page.get_by_text("Add your title", exact=False)
-            if title_area.count() > 0:
-                title_area.first.click()
-                self.page.wait_for_timeout(300)
-                self.page.keyboard.type(title, delay=10)
-                logger.info("Title filled via text locator")
+            inputs = self.page.locator('textarea, input[type="text"]').first
+            if inputs.is_visible(timeout=500):
+                inputs.click()
+                self.page.wait_for_timeout(100)
+                inputs.fill(title)
+                logger.info("Title filled via input/textarea")
                 return
         except Exception as e:
             logger.debug(f"Strategy 1 failed: {e}")
         
-        # Strategy 2: Find contenteditable div near title area
+        # Strategy 2: Find by visible placeholder text
         try:
-            # Pinterest uses contenteditable divs
-            editors = self.page.locator('[contenteditable="true"]')
-            if editors.count() > 0:
-                editors.first.click()
-                self.page.wait_for_timeout(300)
-                self.page.keyboard.type(title, delay=10)
-                logger.info("Title filled via contenteditable")
-                return
+            title_area = self.page.get_by_text("Add your title", exact=False).first
+            if title_area.is_visible(timeout=500):
+                # Find the actual input/textarea near the text
+                input_field = title_area.locator('..').locator('textarea, input[type="text"]').first
+                if input_field.is_visible(timeout=500):
+                    input_field.click()
+                    self.page.wait_for_timeout(100)
+                    input_field.fill(title)
+                    logger.info("Title filled via text locator")
+                    return
         except Exception as e:
             logger.debug(f"Strategy 2 failed: {e}")
         
-        # Strategy 3: Find any textarea or input
+        # Strategy 3: Find contenteditable div (fallback - can be unreliable as it may find description field)
         try:
-            inputs = self.page.locator('textarea, input[type="text"]')
-            if inputs.count() > 0:
-                inputs.first.click()
-                self.page.wait_for_timeout(300)
-                self.page.keyboard.type(title, delay=10)
-                logger.info("Title filled via input/textarea")
+            editors = self.page.locator('[contenteditable="true"]').first
+            if editors.is_visible(timeout=500):
+                editors.click()
+                self.page.wait_for_timeout(100)
+                # For contenteditable, use evaluate to set text directly (more reliable than fill)
+                editors.evaluate(f"element => {{ element.textContent = ''; element.textContent = {json.dumps(title)}; }}")
+                # Trigger input event to notify Pinterest
+                editors.evaluate("element => element.dispatchEvent(new Event('input', { bubbles: true }))")
+                logger.info("Title filled via contenteditable")
                 return
         except Exception as e:
             logger.debug(f"Strategy 3 failed: {e}")
@@ -258,13 +289,18 @@ class PinterestPublisher:
         logger.warning("Could not find title field with any strategy")
     
     def _fill_description(self, description: str) -> None:
-        """Fill the description field."""
+        """Fill the description field using keyboard.type (reverted for reliability)."""
+        
+        # Limit description to 600 characters to avoid bugs
+        if len(description) > 600:
+            description = description[:600]
+            logger.info(f"Description truncated to 600 characters")
         
         # Strategy 1: Find by visible text
         try:
-            desc_area = self.page.get_by_text("Tell everyone what your Pin is about", exact=False)
-            if desc_area.count() > 0:
-                desc_area.first.click()
+            desc_area = self.page.get_by_text("Tell everyone what your Pin is about", exact=False).first
+            if desc_area.is_visible(timeout=500):
+                desc_area.click()
                 self.page.wait_for_timeout(300)
                 self.page.keyboard.type(description, delay=10)
                 logger.info("Description filled via text locator")
@@ -284,9 +320,9 @@ class PinterestPublisher:
         
         # Strategy 3: Find second contenteditable
         try:
-            editors = self.page.locator('[contenteditable="true"]')
-            if editors.count() > 1:
-                editors.nth(1).click()
+            desc_editor = self.page.locator('[contenteditable="true"]').nth(1)
+            if desc_editor.is_visible(timeout=500):
+                desc_editor.click()
                 self.page.wait_for_timeout(300)
                 self.page.keyboard.type(description, delay=10)
                 logger.info("Description filled via second contenteditable")

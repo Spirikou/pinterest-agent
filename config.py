@@ -1,24 +1,47 @@
 """
 Configuration constants for Pinterest Pin Publisher.
-Update CHROME_USER_DATA_DIR and CHROME_PROFILE to match your system.
+Supports Chrome, Brave, Edge, and other Chromium-based browsers.
+Set BROWSER_TYPE in this file to choose which browser to use.
 """
 
 import os
 
 # ============================================================================
-# CHROME PROFILE CONFIGURATION
+# BROWSER CONFIGURATION
 # ============================================================================
-# Path to Chrome's user data directory
-# Windows default: C:\Users\<USERNAME>\AppData\Local\Google\Chrome\User Data
-# macOS default: ~/Library/Application Support/Google/Chrome
-# Linux default: ~/.config/google-chrome
-CHROME_USER_DATA_DIR = os.path.expandvars(
-    r"C:\Users\alexa\AppData\Local\Google\Chrome\User Data"
-)
+# Choose which browser to use for automation: "chrome", "brave", "edge", or "chromium"
+# Using a separate browser (like Edge or Brave) avoids conflicts with your main Chrome
+BROWSER_TYPE = "brave"  # Options: "chrome", "brave", "edge", "chromium"
 
-# Chrome profile directory name
+# Remote debugging port (default: 9222)
+# Make sure this port is not used by other applications
+DEBUG_PORT = 9222
+
+# Browser executable paths (auto-detected, but can be overridden)
+# Windows defaults:
+BROWSER_PATHS = {
+    "chrome": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    "brave": r"C:\Users\alexa\AppData\Local\BraveSoftware\Brave-Browser\Application\brave.exe",
+    "edge": r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    "chromium": r"C:\Program Files\Chromium\Application\chrome.exe",
+}
+
+# Browser user data directories
+# Windows defaults:
+BROWSER_USER_DATA_DIRS = {
+    "chrome": os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data"),
+    "brave": os.path.expandvars(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data"),
+    "edge": os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\User Data"),
+    "chromium": os.path.expandvars(r"%LOCALAPPDATA%\Chromium\User Data"),
+}
+
+# Profile directory name
 # "Default" for the main profile, or "Profile 1", "Profile 2", etc.
-CHROME_PROFILE = "Default"
+BROWSER_PROFILE = "Default"
+
+# Legacy Chrome config (kept for backward compatibility)
+CHROME_USER_DATA_DIR = BROWSER_USER_DATA_DIRS.get("chrome", "")
+CHROME_PROFILE = BROWSER_PROFILE
 
 # ============================================================================
 # IMAGE SETTINGS
@@ -36,6 +59,13 @@ DELAY_BETWEEN_PINS = 7
 PAGE_LOAD_TIMEOUT = 15000
 IMAGE_UPLOAD_TIMEOUT = 10000
 PUBLISH_TIMEOUT = 15000
+
+# Description processing delay (milliseconds)
+# Wait after filling description to ensure Pinterest processes it before publishing
+DESCRIPTION_PROCESSING_DELAY = 1000  # 1 second delay after filling description
+
+# Maximum description length (limit to 600 to avoid bugs)
+MAX_DESCRIPTION_LENGTH = 600
 
 # ============================================================================
 # OPENAI CONFIGURATION
@@ -80,4 +110,63 @@ SELECTORS = {
 # STATE FILE
 # ============================================================================
 STATE_FILE_NAME = "published_pins.json"
+
+
+# ============================================================================
+# HELPER FUNCTIONS
+# ============================================================================
+
+def get_browser_path() -> str:
+    """Get the path to the configured browser executable, with auto-detection."""
+    import os.path
+    
+    # Try the configured path first
+    configured_path = BROWSER_PATHS.get(BROWSER_TYPE, BROWSER_PATHS["chrome"])
+    if os.path.exists(configured_path):
+        return configured_path
+    
+    # Auto-detect common locations
+    common_paths = {
+        "chrome": [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ],
+        "brave": [
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Brave-Browser\Application\brave.exe"),
+            os.path.expandvars(r"%APPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            r"C:\Users\alexa\AppData\Local\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Users\alexa\AppData\Local\Programs\Brave-Browser\Application\brave.exe",
+        ],
+        "edge": [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ],
+        "chromium": [
+            r"C:\Program Files\Chromium\Application\chrome.exe",
+            r"C:\Program Files (x86)\Chromium\Application\chrome.exe",
+        ],
+    }
+    
+    # Try common paths for the selected browser
+    for path in common_paths.get(BROWSER_TYPE, []):
+        if os.path.exists(path):
+            return path
+    
+    # Fallback to configured path (will raise error if not found)
+    return configured_path
+
+
+def get_browser_user_data_dir() -> str:
+    """Get the user data directory for the configured browser."""
+    return BROWSER_USER_DATA_DIRS.get(BROWSER_TYPE, BROWSER_USER_DATA_DIRS["chrome"])
+
+
+def get_browser_startup_command() -> str:
+    """Get the PowerShell command to start the browser with debugging."""
+    browser_path = get_browser_path()
+    user_data_dir = get_browser_user_data_dir()
+    return f'& "{browser_path}" --remote-debugging-port={DEBUG_PORT} --user-data-dir="{user_data_dir}" --profile-directory={BROWSER_PROFILE}'
 
